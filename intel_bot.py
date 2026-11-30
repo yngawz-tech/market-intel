@@ -1335,6 +1335,10 @@ def run_window(cfg):
 
     tick()
     root.after(60000, sync_loop)
+    try:
+        econ_calendar.add_speakers(tk, root, BG)               # tiny read-aloud icon next to every box
+    except Exception:
+        pass
     root.mainloop()
 
 

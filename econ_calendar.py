@@ -1148,3 +1148,126 @@ def drop_shown(c, items, st, panel, also=()):
         above.append(pin["title"])
     above += list(also)
     return [t for t in items if not any(_same_subject(c, t["title"], a) for a in above)]
+
+
+# ================= read-aloud icon on every box (Valentin 30 Nov 2026) =================
+# A tiny, almost invisible speaker in the left margin of each box. Click = Windows' own voice reads that box.
+# Click again = stop. Nothing else happens (no settings, no install, PC only; the iPhone uses Safari's voice).
+_SPEECH = {"p": None, "last": None, "job": 0, "making": False}
+SPK_DIM, SPK_HOT = "#3C3C3C", "#8A8A8A"
+
+
+VOICE = "en-GB-RyanNeural"          # human-sounding Microsoft neural voice (needs internet); Sonia = en-GB-SoniaNeural
+
+
+def _speak_old(t):
+    """Fallback when offline: the built-in Windows voice."""
+    import subprocess
+    ps = ("[Console]::InputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; "
+          "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+          "try { $s.SelectVoice('Microsoft Hazel Desktop') } catch {}; $s.Speak([Console]::In.ReadToEnd())")
+    p = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], stdin=subprocess.PIPE, creationflags=0x08000000)
+    p.stdin.write(t.encode("utf-8"))
+    p.stdin.close()
+    return p
+
+
+def _speak_neural(t, job):
+    """Make the clip with the neural voice (edge-tts in the app's vendor folder), then play it. Same job = not stopped."""
+    import asyncio, subprocess, sys
+    here = Path(__file__).parent
+    if str(here / "vendor") not in sys.path:
+        sys.path.insert(0, str(here / "vendor"))
+    import edge_tts
+    mp3 = here / "_voice.mp3"
+    asyncio.run(edge_tts.Communicate(t, VOICE).save(str(mp3)))
+    if _SPEECH["job"] != job:                               # stopped while the clip was being made
+        return None
+    ps = ("Add-Type -AssemblyName PresentationCore; $p=New-Object System.Windows.Media.MediaPlayer; "
+          f"$p.Open([uri]'{mp3.as_posix()}'); $p.Play(); $i=0; "
+          "while(-not $p.NaturalDuration.HasTimeSpan -and $i -lt 50){Start-Sleep -Milliseconds 100; $i++}; "
+          "Start-Sleep -Milliseconds ([int]$p.NaturalDuration.TimeSpan.TotalMilliseconds + 300); $p.Close()")
+    return subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000)
+
+
+def say_text(text):
+    """Click = read the box with a human-sounding voice. Click again = stop."""
+    p = _SPEECH["p"]
+    busy = (p and p.poll() is None) or _SPEECH.get("making")
+    _SPEECH["job"] = _SPEECH.get("job", 0) + 1              # any running read is now cancelled
+    if p and p.poll() is None:
+        p.kill()
+    _SPEECH["p"] = None
+    if busy and _SPEECH["last"] == text:                    # same box clicked again -> just stop
+        _SPEECH["making"] = False
+        return
+    t = re.sub("[▲▼■]", " ", text or "").replace("•", ". ").replace("·", ", ")
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return
+    _SPEECH["last"], job = text, _SPEECH["job"]
+
+    def run():
+        _SPEECH["making"] = True
+        try:
+            pr = _speak_neural(t, job)
+        except Exception:
+            pr = _speak_old(t) if _SPEECH["job"] == job else None
+        _SPEECH["making"] = False
+        if pr is not None:
+            if _SPEECH["job"] == job:
+                _SPEECH["p"] = pr
+            else:
+                pr.kill()
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _widget_text(w):
+    """All visible text inside a box, top to bottom."""
+    parts = []
+    def walk(x):
+        try:
+            if getattr(x, "_spk", False) or not x.winfo_ismapped():
+                return
+            cls = x.winfo_class()
+            if cls == "Text":
+                parts.append((x.winfo_rooty(), x.winfo_rootx(), x.get("1.0", "end")))
+            elif cls == "Label":
+                parts.append((x.winfo_rooty(), x.winfo_rootx(), str(x.cget("text"))))
+            for ch in x.winfo_children():
+                walk(ch)
+        except Exception:
+            pass
+    walk(w)
+    parts.sort(key=lambda p: (p[0] // 6, p[1]))
+    return ". ".join(p[2].strip() for p in parts if p[2].strip())
+
+
+def add_speakers(tk, win, bg):
+    """Put the tiny speaker next to every box of a window (frames with content, text boxes, the Breaking line)."""
+    for w in win.winfo_children():
+        try:
+            cls = w.winfo_class()
+            if cls == "Toplevel" or getattr(w, "_spk", False):
+                continue
+            box = (cls == "Text" or (cls == "Frame" and w.winfo_children())
+                   or (cls == "Label" and str(w.cget("bg")).lower() not in (bg.lower(),)))
+            if not box:
+                continue
+            ic = tk.Canvas(win, width=9, height=8, bg=bg, highlightthickness=0, cursor="hand2")
+            ic._spk = True
+            ic.create_polygon(1, 3, 3, 3, 5, 1, 5, 7, 3, 5, 1, 5, fill=SPK_DIM, outline="", tags="s")
+            ic.create_arc(3, 1, 9, 7, start=-55, extent=110, style="arc", outline=SPK_DIM, tags="s")
+            ic.bind("<Enter>", lambda e, c=ic: c.itemconfigure("s", fill=SPK_HOT) or c.itemconfigure("s", outline=SPK_HOT))
+            ic.bind("<Leave>", lambda e, c=ic: c.itemconfigure("s", fill=SPK_DIM) or c.itemconfigure("s", outline=SPK_DIM))
+            ic.bind("<Button-1>", lambda e, b=w: say_text(_widget_text(b)))
+            def follow(e=None, c=ic, b=w):
+                if b.winfo_manager():
+                    c.place(in_=b, x=-11, y=2)
+                else:
+                    c.place_forget()
+            w.bind("<Map>", follow, add="+")
+            w.bind("<Unmap>", lambda e, c=ic: c.place_forget(), add="+")
+            follow()
+        except Exception:
+            pass

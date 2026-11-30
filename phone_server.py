@@ -121,7 +121,8 @@ def oil_part(oil):
             "read": _safe(oil.my_read, {"bias": "NO CLEAR BIAS", "conf": "low", "why": ["read unavailable"]}),
             "mentor": _safe(oil.mentor, []),
             "sync": _safe(lambda: oil.sync(qs), None),
-            "tankers": [{"name": n, "p": round(pct(qs[s]), 2) if s in qs else None} for n, s in oi.TANKERS.items()],
+            "tankers": sorted([{"name": n, "p": round(pct(qs[s]), 2) if s in qs else None} for n, s in oi.TANKERS.items()],
+                              key=lambda x: -x["p"] if x["p"] is not None else 999),
             "calendar": _safe(lambda: [f"{t}  ·  {w}" for _, t, w in oil.calendar()[:4]], []),
             "earnings": _safe(lambda: _earn(oil, "oil"), ([], "earnings unavailable")),
             "news": [{"time": a["time"], "kind": a["kind"], "src": a["lines"][-1] if a.get("lines") else "",
@@ -142,7 +143,8 @@ def metals_part(m):
             "read": _safe(m.my_read, {"bias": "NO CLEAR BIAS", "conf": "low", "why": ["read unavailable"]}),
             "mentor": _safe(m.mentor, []),
             "sync": _safe(lambda: m.sync(qs), None),
-            "stocks": [{"name": n, "p": round(pct(qs[s]), 2) if s in qs else None} for n, s in mi.METAL_STOCKS.items()],
+            "stocks": sorted([{"name": n, "p": round(pct(qs[s]), 2) if s in qs else None} for n, s in mi.METAL_STOCKS.items()],
+                             key=lambda x: -x["p"] if x["p"] is not None else 999),
             "calendar": _safe(lambda: [f"{t}  ·  {w}" for _, t, w in m.calendar()[:4]], []),
             "earnings": _safe(lambda: _earn(m, "metals"), ([], "earnings unavailable")),
             "news": [{"time": a["time"], "kind": a["kind"], "src": a["lines"][-1] if a.get("lines") else "",
@@ -364,6 +366,9 @@ html,body{background:var(--bg);color:var(--text);margin:0;font:14px -apple-syste
 .rx .rt{font-size:13px;margin-top:1px}.rx .rm{color:var(--soft);font-size:12px}
 .off{position:sticky;top:0;background:#3a2a10;color:var(--gold);font-size:13px;padding:calc(env(safe-area-inset-top) + 8px) 14px 8px;z-index:5}
 [hidden]{display:none!important}
+.tiles,.brk,.rx,.econ,.pin,.box,.feed,.txt,.spl{position:relative}
+.spk{position:absolute;left:-12px;top:3px;width:10px;height:10px;opacity:.3;cursor:pointer;z-index:3;-webkit-tap-highlight-color:transparent}
+.spk.on{opacity:.9}.spk svg{display:block;width:10px;height:10px;fill:var(--grey);stroke:var(--grey)}
 </style></head><body>
 <div id="off" class="off" hidden>Can't reach your PC. Is US Market Intel open on the PC, and is this phone on your home Wi-Fi?</div>
 <div class="wrap">
@@ -378,7 +383,7 @@ html,body{background:var(--bg);color:var(--text);margin:0;font:14px -apple-syste
  <div class="box"><div class="bh">Mentor's desk note (if this, then that)</div><div class="bb" id="us-mentor"></div></div>
  <div class="box sy" id="us-sync"></div>
  <div class="lab">Sectors vs yesterday's close</div>
- <div id="us-sectors"></div>
+ <div id="us-sectors" class="spl"></div>
  <div class="lab">Big-name earnings (next 4 weeks)</div>
  <div class="txt" id="us-earn">loading...</div>
  <div class="lab">Alerts (newest on top)</div>
@@ -396,7 +401,7 @@ html,body{background:var(--bg);color:var(--text);margin:0;font:14px -apple-syste
  <div class="box"><div class="bh">Mentor's desk note (if this, then that)</div><div class="bb" id="oil-mentor"></div></div>
  <div class="box sy" id="oil-sync"></div>
  <div class="lab">Tanker watch</div>
- <div id="oil-tank"></div>
+ <div id="oil-tank" class="spl"></div>
  <div class="lab">Oil calendar (New York time)</div>
  <div class="txt" id="oil-cal"></div>
  <div class="lab">Big oil earnings (next 4 weeks)</div>
@@ -416,7 +421,7 @@ html,body{background:var(--bg);color:var(--text);margin:0;font:14px -apple-syste
  <div class="box"><div class="bh">Mentor's desk note (if this, then that)</div><div class="bb" id="met-mentor"></div></div>
  <div class="box sy" id="met-sync"></div>
  <div class="lab">Metal stocks and funds vs yesterday's close</div>
- <div id="met-stocks"></div>
+ <div id="met-stocks" class="spl"></div>
  <div class="lab">Metals calendar (New York time)</div>
  <div class="txt" id="met-cal"></div>
  <div class="lab">Big metals earnings (next 4 weeks)</div>
@@ -453,6 +458,17 @@ function alerts(list){if(!list||!list.length)return '<div class="ps" style="padd
 function news(list,word){if(!list||!list.length)return `<div class="ps" style="padding:6px 0">No important ${word||"oil"} news yet today.</div>`;return list.map(a=>{const u=okUrl(a.link),t=esc(a.title);return `<div class="al"><div class="ak">${esc(a.time)} NY · ${esc(a.kind)} · ${esc(a.src)}</div>${u?`<a class="at" href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`:`<div class="at">${t}</div>`}</div>`}).join("")}
 function toplines(p){if(!p)return "";const b=(p.breaking||[]).map(x=>`<div class="brk">BREAKING ${esc(x.time)} NY&nbsp; ${esc(x.title)}</div>`).join("");const r=p.reacted;const mv=l=>(l||[]).map(x=>`${esc(x[0])} <span style="color:${col(x[1])}">${sgn(x[1],1)}%</span>`).join(" · ");return b+(r?`<div class="rx"><b>MARKET REACTED</b><div class="rt">${esc(r.title)}</div><div class="rm">${mv(r.parts)} ${esc(r.suffix)}${r.now&&r.now.length?"<br>now "+mv(r.now)+" today":""}</div></div>`:"")}
 function econ(b){if(!b)return '<div class="ed">news calendar unavailable</div>';let h=(b.today&&b.today.length)?b.today.map(l=>`<div class="eh${l.done?" done":""}">TODAY&nbsp; ${esc(l.text)}${l.cd?` <i>· ${esc(l.cd)}</i>`:""}</div>`).join(""):(b.breaking?'<div class="eh">TODAY&nbsp; no scheduled US news</div>':'<div class="eh">TODAY&nbsp; no big US news</div>');const det=(b.today||[]).filter(l=>l.detail&&!l.done).slice(0,2).map(l=>esc(l.detail));if(b.why)det.push(esc(b.why));det.push("This week: "+esc(b.week));if(b.status&&b.status!=="ok")det.push(esc(b.status));return h+`<div class="ed">${det.join("<br>")}</div>`}
+const SPK_SEL=".tiles,.brk,.rx,.econ,.pin,.box,.feed,.txt,.spl";
+const SPK_SVG='<svg viewBox="0 0 10 10"><path d="M1 4h2l2.5-2.5v7L3 6H1z" stroke="none"/><path d="M7 3.2a2.5 2.5 0 0 1 0 3.6" fill="none" stroke-width="1"/></svg>';
+let spkOn=null;
+function bestVoice(){const vs=(window.speechSynthesis&&speechSynthesis.getVoices())||[];const en=vs.filter(v=>/^en[-_]/i.test(v.lang));
+ const score=v=>(/premium/i.test(v.name)?40:/enhanced|natural|neural/i.test(v.name)?30:/siri/i.test(v.name)?25:0)+(/en[-_]GB/i.test(v.lang)?5:/en[-_]US/i.test(v.lang)?3:0)+(v.localService?1:0);
+ return en.sort((a,b)=>score(b)-score(a))[0]||null}
+if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{};
+function sayEl(el,btn){const ss=window.speechSynthesis;if(!ss)return;const again=spkOn===el;ss.cancel();document.querySelectorAll(".spk.on").forEach(b=>b.classList.remove("on"));spkOn=null;if(again)return;
+ const t=el.innerText.replace(/[▲▼■]/g," ").replace(/[•·]/g,", ").replace(/\s+/g," ").trim();if(!t)return;
+ const u=new SpeechSynthesisUtterance(t);const v=bestVoice();if(v)u.voice=v;u.lang=v?v.lang:"en-GB";u.rate=1;u.onend=u.onerror=()=>{btn.classList.remove("on");if(spkOn===el)spkOn=null};spkOn=el;btn.classList.add("on");ss.speak(u)}
+function speakers(){document.querySelectorAll(SPK_SEL).forEach(el=>{if(el.querySelector(":scope>.spk"))return;const b=document.createElement("span");b.className="spk";b.setAttribute("aria-label","Read aloud");b.innerHTML=SPK_SVG;b.onclick=ev=>{ev.stopPropagation();ev.preventDefault();sayEl(el,b)};el.prepend(b)})}
 function render(d){
  const E=d.econ||{};put("us-econ",econ(E.us));put("oil-econ",econ(E.oil));put("met-econ",econ(E.metals));
  const u=d.us;
@@ -476,7 +492,7 @@ function render(d){
   put("met-sync",sync(m.sync));$("met-sync").style.borderColor=syncCol(m.sync);
   put("met-stocks",bars(m.stocks,2));put("met-cal",(m.calendar||[]).map(esc).join("<br>"));put("met-earn",earn(m.earnings));
   put("met-news",news(m.news,"metals"));put("met-status",esc(m.status)+"&nbsp;&nbsp;·&nbsp;&nbsp;tap a headline to open it")}
- else put("met-status","Metals panel not available on the PC")}
+ else put("met-status","Metals panel not available on the PC");speakers()}
 async function load(){try{const r=await fetch("/api",{cache:"no-store"});if(!r.ok)throw 0;render(await r.json());$("off").hidden=true}catch(e){$("off").hidden=false}}
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});

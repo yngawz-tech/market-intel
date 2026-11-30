@@ -643,12 +643,13 @@ def open_metals_window(tk, root, eng, style, dark_titlebar, webbrowser, others=(
     for name in METAL_STOCKS:
         r = tk.Frame(stk, bg=BG)
         r.pack(fill="x")
-        tk.Label(r, text=name, bg=BG, fg=TEXT, font=(F, 9), anchor="w", width=24, pady=0).pack(side="left")
+        nl = tk.Label(r, text=name, bg=BG, fg=TEXT, font=(F, 9), anchor="w", width=24, pady=0)
+        nl.pack(side="left")
         c = tk.Canvas(r, width=130, height=7, bg=BG, highlightthickness=0)
         c.pack(side="left", padx=4)
         b = tk.Label(r, text="", bg=BG, fg=TEXT, font=(F, 9, "bold"), anchor="e", width=7, pady=0)
         b.pack(side="right")
-        stk_rows[name] = (c, b)
+        stk_rows[name] = (nl, c, b)
 
     label("Metals calendar (New York time)")
     cal_lbl = tk.Label(win, text="", bg=BG, fg=TEXT, font=(F, 8), anchor="w", justify="left", wraplength=430)
@@ -714,7 +715,9 @@ def open_metals_window(tk, root, eng, style, dark_titlebar, webbrowser, others=(
             pass
         sp = {n: pct(qs[s]) for n, s in METAL_STOCKS.items() if s in qs}
         biggest = max([abs(v) for v in sp.values()] + [2.0])
-        for name, (c, b) in stk_rows.items():
+        order = sorted(stk_rows, key=lambda n: -sp[n] if n in sp else 999)   # biggest up on top, like US sectors
+        for name, (nl, c, b) in zip(order, stk_rows.values()):
+            nl.configure(text=name)
             c.delete("all")
             c.create_line(65, 0, 65, 7, fill=LINE)
             if name in sp:
@@ -765,6 +768,10 @@ def open_metals_window(tk, root, eng, style, dark_titlebar, webbrowser, others=(
         eng.window_open = False
         win.destroy()
 
+    try:
+        econ_calendar.add_speakers(tk, win, BG)                # tiny read-aloud icon next to every box
+    except Exception:
+        pass
     win.protocol("WM_DELETE_WINDOW", on_close)
     eng.window_open = True
     tick()
