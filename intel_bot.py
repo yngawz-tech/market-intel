@@ -1254,13 +1254,12 @@ def run_window(cfg):
         if sig == pin_state["sig"]:
             return
         pin_state["sig"] = sig
-        pin.configure(state="normal", height=max(2, sum(2 + len(t["title"]) // 50 for t in items)))
+        pin.configure(state="normal", height=max(1, sum(1 + len(t["title"]) // 55 for t in items)))
         pin.delete("1.0", "end")
         if not items:
             pin.insert("end", "Nothing big yet today.", "s")
-        for t in items:
+        for t in items:                                      # no ticker line under each story (tiles show it)
             pin.insert("end", f"{t['time']} NY  {t['title']}\n", "t")
-            pin.insert("end", f"{t['kind']} · {t['line']}\n", "s")
         pin.configure(state="disabled")
 
     def tick():

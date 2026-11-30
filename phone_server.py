@@ -465,15 +465,28 @@ function bestVoice(){const vs=(window.speechSynthesis&&speechSynthesis.getVoices
  const score=v=>(/premium/i.test(v.name)?40:/enhanced|natural|neural/i.test(v.name)?30:/siri/i.test(v.name)?25:0)+(/en[-_]GB/i.test(v.lang)?5:/en[-_]US/i.test(v.lang)?3:0)+(v.localService?1:0);
  return en.sort((a,b)=>score(b)-score(a))[0]||null}
 if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{};
-function sayEl(el,btn){const ss=window.speechSynthesis;if(!ss)return;const again=spkOn===el;ss.cancel();document.querySelectorAll(".spk.on").forEach(b=>b.classList.remove("on"));spkOn=null;if(again)return;
- const t=el.innerText.replace(/[▲▼■]/g," ").replace(/[•·]/g,", ").replace(/\s+/g," ").trim();if(!t)return;
- const u=new SpeechSynthesisUtterance(t);const v=bestVoice();if(v)u.voice=v;u.lang=v?v.lang:"en-GB";u.rate=1;u.onend=u.onerror=()=>{btn.classList.remove("on");if(spkOn===el)spkOn=null};spkOn=el;btn.classList.add("on");ss.speak(u)}
+const DAYS={Mon:"Monday",Tue:"Tuesday",Wed:"Wednesday",Thu:"Thursday",Fri:"Friday",Sat:"Saturday",Sun:"Sunday"};
+const SAYW=[[/\bm\/m\b/g,"month on month"],[/\by\/y\b/g,"year on year"],[/\bNY\b/g,"New York"],[/\bISM\b/g,"I.S.M."],[/\bNFP\b/g,"N.F.P."],[/\bCPI\b/g,"C.P.I."],[/\bPPI\b/g,"P.P.I."],[/\bPCE\b/g,"P.C.E."],[/\bFOMC\b/g,"F.O.M.C."],[/\bGDP\b/g,"G.D.P."],[/\bJOLTS\b/g,"Jolts"],[/\bNQ\b/g,"N.Q."],[/\bES\b/g,"E.S."],[/\bYM\b/g,"Y.M."],[/\bWTI\b/g,"W.T.I."],[/\bVIX\b/g,"V.I.X."],[/\bAI\b/g,"A.I."],[/\bvs\b/g,"versus"]];
+function clock(h,m){h=parseInt(h,10);return m==="00"?h+" o'clock":h+":"+m}
+function speechItems(text){let t=(text||"").replace(/[▲▼■]/g," ").replace(/[()\[\]]/g,", ");
+ t=t.replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/g,d=>DAYS[d]);
+ t=t.replace(/\b(\d{1,2}):(\d{2})\s+NY\b/g,(a,h,m)=>clock(h,m)+" New York\x01");
+ t=t.replace(/\b(\d{1,2}):(\d{2})\b(?!\s*%|\s+New York)/g,(a,h,m)=>clock(h,m)+"\x01");
+ SAYW.forEach(([k,v])=>{t=t.replace(k,v)});
+ return t.split(/\n+|\s+[·•|]\s+|^[•·]\s*|(?<=[.!?])\s+(?=[A-Z0-9])|:\s+|\x01|\s{2,}|\s+-\s+/).map(x=>(x||"").replace(/^[\s.,;:·•|]+|[\s.,;:·•|-]+$/g,"")).filter(x=>/[A-Za-z0-9]/.test(x)).slice(0,60)}
+function sayEl(el,btn){const ss=window.speechSynthesis;if(!ss)return;const again=spkOn===el;ss.cancel();clearTimeout(window._spkT);document.querySelectorAll(".spk.on").forEach(b=>b.classList.remove("on"));spkOn=null;if(again)return;
+ const text=el.innerText;const items=speechItems(text);if(!items.length)return;
+ const v=bestVoice();spkOn=el;btn.classList.add("on");let n=0;
+ const next=()=>{if(spkOn!==el)return;if(n>=items.length){btn.classList.remove("on");spkOn=null;return}
+  const u=new SpeechSynthesisUtterance(items[n++]);if(v)u.voice=v;u.lang=v?v.lang:"en-GB";u.rate=1;
+  u.onend=()=>{window._spkT=setTimeout(next,50)};u.onerror=()=>{btn.classList.remove("on");if(spkOn===el)spkOn=null};ss.speak(u)};
+ next()}
 function speakers(){document.querySelectorAll(SPK_SEL).forEach(el=>{if(el.querySelector(":scope>.spk"))return;const b=document.createElement("span");b.className="spk";b.setAttribute("aria-label","Read aloud");b.innerHTML=SPK_SVG;b.onclick=ev=>{ev.stopPropagation();ev.preventDefault();sayEl(el,b)};el.prepend(b)})}
 function render(d){
  const E=d.econ||{};put("us-econ",econ(E.us));put("oil-econ",econ(E.oil));put("met-econ",econ(E.metals));
  const u=d.us;
  if(u){put("us-top",toplines(u));put("us-tiles",tiles(u.tiles,true));put("us-macro",esc(u.macro));
-  put("us-pins",pins(u.pins,"Nothing big yet today. Market-leading news and big sector moves appear here.",true));
+  put("us-pins",pins(u.pins,"Nothing big yet today. Market-leading news and big sector moves appear here.",false));
   put("us-read",read(u.read));put("us-mentor",bullets(u.mentor));put("us-sync",sync(u.sync));$("us-sync").style.borderColor=syncCol(u.sync);put("us-sectors",bars(u.sectors,1));
   put("us-earn",u.earnings&&u.earnings.length?u.earnings.map(esc).join("<br>"):esc(u.earn_msg||"loading..."));
   put("us-alerts",alerts(u.alerts));put("us-status",esc(u.status))}

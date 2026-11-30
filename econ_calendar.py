@@ -1153,8 +1153,8 @@ def drop_shown(c, items, st, panel, also=()):
 # ================= read-aloud icon on every box (Valentin 30 Nov 2026) =================
 # A tiny, almost invisible speaker in the left margin of each box. Click = Windows' own voice reads that box.
 # Click again = stop. Nothing else happens (no settings, no install, PC only; the iPhone uses Safari's voice).
-_SPEECH = {"p": None, "last": None, "job": 0, "making": False}
-SPK_DIM, SPK_HOT = "#3C3C3C", "#8A8A8A"
+_SPEECH = {"p": None, "last": None, "job": 0, "making": False, "reading": False, "last_key": None}
+SPK_DIM, SPK_HOT = "#4A4A4A", "#B0B0B0"
 
 
 VOICE = "en-GB-RyanNeural"          # human-sounding Microsoft neural voice (needs internet); Sonia = en-GB-SoniaNeural
@@ -1172,58 +1172,199 @@ def _speak_old(t):
     return p
 
 
-def _speak_neural(t, job):
-    """Make the clip with the neural voice (edge-tts in the app's vendor folder), then play it. Same job = not stopped."""
-    import asyncio, subprocess, sys
+def _vlog(msg):
+    """Voice problems go to _voice/voice_log.txt (pythonw has no console)."""
+    try:
+        f = Path(__file__).parent / "_voice"
+        f.mkdir(exist_ok=True)
+        with open(f / "voice_log.txt", "a", encoding="utf-8") as h:
+            h.write(time.strftime("%H:%M:%S ") + msg + chr(10))
+    except Exception:
+        pass
+
+
+DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday", "Fri": "Friday",
+        "Sat": "Saturday", "Sun": "Sunday"}
+SAY = {r"\bm/m\b": "month on month", r"\by/y\b": "year on year", r"\bq/q\b": "quarter on quarter",
+       r"\bNY\b": "New York", r"\bISM\b": "I.S.M.", r"\bNFP\b": "N.F.P.", r"\bCPI\b": "C.P.I.", r"\bPPI\b": "P.P.I.",
+       r"\bPCE\b": "P.C.E.", r"\bFOMC\b": "F.O.M.C.", r"\bGDP\b": "G.D.P.", r"\bJOLTS\b": "Jolts", r"\bNQ\b": "N.Q.",
+       r"\bES\b": "E.S.", r"\bYM\b": "Y.M.", r"\bCL\b": "C.L.", r"\bWTI\b": "W.T.I.", r"\bVIX\b": "V.I.X.",
+       r"\bEIA\b": "E.I.A.", r"\bOPEC\+": "OPEC plus", r"\bAI\b": "A.I.", r"\bvs\b": "versus", r"\best\.": "estimate"}
+PAUSE = 0.05            # seconds of silence between two items (radio style)
+
+
+def _clock(m):
+    h, mm = int(m.group(1)), m.group(2)
+    return f"{h} o'clock" if mm == "00" else f"{h}:{mm}"
+
+
+def speech_items(text):
+    """Box text -> short items read one by one with a pause between them.
+    'This week: Tue 10:00 ISM · Wed 08:15 NFP' -> 'This week' | 'Tuesday 10 o'clock.' | 'I.S.M.' | 'Wednesday 8:15.' | 'N.F.P.'"""
+    t = re.sub("[▲▼■]", " ", text or "")
+    t = re.sub(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b", lambda m: DAYS[m.group(1)], t)
+    t = re.sub(r"[()\[\]]", ", ", t)
+    t = re.sub(r"\b(\d{1,2}):(\d{2})\s+NY\b", lambda m: _clock(m) + " New York\x01", t)
+    t = re.sub(r"\b(\d{1,2}):(\d{2})\b(?!\s*%|\s+New York)", lambda m: _clock(m) + "\x01", t)   # pause after the time
+    for k, v in SAY.items():
+        t = re.sub(k, v, t)
+    raw = re.split(r"\n+|\s+[·•|]\s+|^[•·]\s*|(?<=[.!?])\s+(?=[A-Z0-9])|:\s+|\x01|\s{2,}|\s+-\s+", t)
+    out = []
+    for x in raw:
+        x = re.sub(r"^[\s.,;:·•|]+|[\s.,;:·•|-]+$", "", x or "")     # keep a leading minus sign
+        if x and re.search(r"[A-Za-z0-9]", x):
+            out.append(x)
+    return out[:60]
+
+
+_CACHE = {}            # item text -> mp3 path (same words = instant, made ahead in the background)
+_SLOT = {"n": 0, "names": {}}
+_GEN_LOCK = threading.Lock()
+
+
+def _vendor():
+    import sys
     here = Path(__file__).parent
     if str(here / "vendor") not in sys.path:
         sys.path.insert(0, str(here / "vendor"))
     import edge_tts
-    mp3 = here / "_voice.mp3"
-    asyncio.run(edge_tts.Communicate(t, VOICE).save(str(mp3)))
-    if _SPEECH["job"] != job:                               # stopped while the clip was being made
-        return None
-    ps = ("Add-Type -AssemblyName PresentationCore; $p=New-Object System.Windows.Media.MediaPlayer; "
-          f"$p.Open([uri]'{mp3.as_posix()}'); $p.Play(); $i=0; "
-          "while(-not $p.NaturalDuration.HasTimeSpan -and $i -lt 50){Start-Sleep -Milliseconds 100; $i++}; "
-          "Start-Sleep -Milliseconds ([int]$p.NaturalDuration.TimeSpan.TotalMilliseconds + 300); $p.Close()")
-    return subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000)
+    return edge_tts
 
 
-def say_text(text):
-    """Click = read the box with a human-sounding voice. Click again = stop."""
-    p = _SPEECH["p"]
-    busy = (p and p.poll() is None) or _SPEECH.get("making")
-    _SPEECH["job"] = _SPEECH.get("job", 0) + 1              # any running read is now cancelled
-    if p and p.poll() is None:
+def _slot_file():
+    """Rotating cache files (_voice/c_000.mp3 .. c_599.mp3): a new clip reuses the oldest name."""
+    folder = Path(__file__).parent / "_voice"
+    folder.mkdir(exist_ok=True)
+    with _GEN_LOCK:
+        i = _SLOT["n"] % 600
+        _SLOT["n"] += 1
+        old = _SLOT["names"].pop(i, None)
+        if old is not None:
+            _CACHE.pop(old, None)
+        return i, folder / f"c_{i:03d}.mp3"
+
+
+def _make_many(items):
+    """Make every missing clip at the same time (online neural voice)."""
+    import asyncio
+    edge_tts = _vendor()
+    todo = [x for x in dict.fromkeys(items) if x not in _CACHE]
+    if not todo:
+        return
+    async def one(x):
+        try:
+            i, f = _slot_file()
+            await edge_tts.Communicate(x, VOICE).save(str(f))
+            with _GEN_LOCK:
+                _CACHE[x] = str(f)
+                _SLOT["names"][i] = x
+        except Exception as e:
+            _vlog(f"voice clip failed: {e!r}")
+    async def all_():
+        sem = asyncio.Semaphore(8)
+        async def lim(x):
+            async with sem:
+                await one(x)
+        await asyncio.gather(*[lim(x) for x in todo])
+    asyncio.run(all_())
+
+
+def _mci(cmd):
+    import ctypes
+    buf = ctypes.create_unicode_buffer(128)
+    ctypes.windll.winmm.mciSendStringW(cmd, buf, 127, 0)
+    return buf.value
+
+
+def _play_clip(path, job):
+    """Play one mp3 inside this app (Windows MCI, starts instantly). Stops at once when a new click comes."""
+    alias = f"v{job}"
+    _mci(f'open "{path}" type mpegvideo alias {alias}')
+    _mci(f"play {alias}")
+    time.sleep(0.05)
+    while _SPEECH["job"] == job and _mci(f"status {alias} mode") == "playing":
+        time.sleep(0.03)
+    _mci(f"close {alias}")
+
+
+def _read_items(items, job):
+    """Items in order with a short pause; waits for a clip only if it is not made yet. False = voice service down."""
+    played = False
+    missing = [x for x in items if x not in _CACHE]
+    if missing:
+        threading.Thread(target=_make_many, args=(missing,), daemon=True).start()
+    for n, x in enumerate(items):
+        t0 = time.time()
+        while x not in _CACHE and time.time() - t0 < 12:
+            if _SPEECH["job"] != job:
+                return True
+            time.sleep(0.03)
+        if _SPEECH["job"] != job:
+            return True
+        if x not in _CACHE:
+            if not played:
+                return False
+            continue
+        _SPEECH["making"] = False
+        _play_clip(_CACHE[x], job)
+        played = True
+        if n < len(items) - 1:
+            t1 = time.time()
+            while time.time() - t1 < PAUSE:
+                if _SPEECH["job"] != job:
+                    return True
+                time.sleep(0.03)
+    return True
+
+
+def say_text(text, key=None):
+    """Click = read the box (human voice, short pause after each item). Click the same box again = stop."""
+    busy = _SPEECH.get("making") or _SPEECH.get("reading")
+    _SPEECH["job"] = _SPEECH.get("job", 0) + 1              # any running read stops at once
+    p = _SPEECH.get("p")
+    if p is not None and p.poll() is None:
         p.kill()
     _SPEECH["p"] = None
-    if busy and _SPEECH["last"] == text:                    # same box clicked again -> just stop
-        _SPEECH["making"] = False
+    if busy and key is not None and key == _SPEECH.get("last_key"):
+        _SPEECH["making"] = _SPEECH["reading"] = False
+        _SPEECH["box"] = None
         return
-    t = re.sub("[▲▼■]", " ", text or "").replace("•", ". ").replace("·", ", ")
-    t = re.sub(r"\s+", " ", t).strip()
-    if not t:
+    items = speech_items(text)
+    if not items:
         return
-    _SPEECH["last"], job = text, _SPEECH["job"]
+    _SPEECH["last"], _SPEECH["last_key"], job = text, key, _SPEECH["job"]
 
     def run():
-        _SPEECH["making"] = True
+        _SPEECH["making"] = _SPEECH["reading"] = True
         try:
-            pr = _speak_neural(t, job)
-        except Exception:
-            pr = _speak_old(t) if _SPEECH["job"] == job else None
-        _SPEECH["making"] = False
-        if pr is not None:
-            if _SPEECH["job"] == job:
-                _SPEECH["p"] = pr
-            else:
-                pr.kill()
+            ok = _read_items(items, job)
+        except Exception as x:
+            _vlog(f"voice failed: {x!r}")
+            ok = False
+        if not ok and _SPEECH["job"] == job:
+            pr = _speak_old(". ".join(items))
+            _SPEECH["p"] = pr
+            pr.wait()
+        if _SPEECH["job"] == job:
+            _SPEECH["making"] = _SPEECH["reading"] = False
     threading.Thread(target=run, daemon=True).start()
 
 
+def prefetch(texts):
+    """Make the clips of what is on screen ahead of time, so a click starts within a second."""
+    items = [x for t in texts for x in speech_items(t)]
+    if any(x not in _CACHE for x in items) and not _SPEECH.get("prefetching"):
+        def go():
+            _SPEECH["prefetching"] = True
+            try:
+                _make_many(items)
+            finally:
+                _SPEECH["prefetching"] = False
+        threading.Thread(target=go, daemon=True).start()
+
+
 def _widget_text(w):
-    """All visible text inside a box, top to bottom."""
+    """All visible text inside a box, top to bottom, one line per row (rows become separate spoken items)."""
     parts = []
     def walk(x):
         try:
@@ -1240,34 +1381,131 @@ def _widget_text(w):
             pass
     walk(w)
     parts.sort(key=lambda p: (p[0] // 6, p[1]))
-    return ". ".join(p[2].strip() for p in parts if p[2].strip())
+    rows, last = [], None
+    for y, x, t in parts:
+        t = t.strip()
+        if not t:
+            continue
+        if last is not None and y // 6 == last:
+            rows[-1] += " " + t                                # same row (e.g. 'Chips' + '+2.6%')
+        else:
+            rows.append(t)
+        last = y // 6
+    return "\n".join(rows)
+
+
+HEAD_FG = ("#d4a72c", "#8a8a8a")      # gold / grey = section headings and small info lines (no own icon)
+
+
+def _boxes(win, bg):
+    """Every box on a panel, top to bottom: tiles row, Breaking, Market reacted, TODAY, drivers, My read, Mentor,
+    sync, bar lists, calendar, earnings, news / alerts. Containers holding several boxes are opened up."""
+    out = []
+    def visit(w, parent_bg):
+        cls = w.winfo_class()
+        if cls == "Toplevel" or getattr(w, "_spk", False):
+            return
+        kids = [k for k in w.winfo_children() if not getattr(k, "_spk", False)]
+        if cls == "Text":
+            out.append(w)
+        elif cls == "Frame":
+            border = int(w.cget("highlightthickness") or 0) > 0
+            sides = {k.pack_info().get("side") for k in kids if k.winfo_manager() == "pack"}
+            inner_boxes = [k for k in kids if k.winfo_class() == "Frame" and int(k.cget("highlightthickness") or 0) > 0]
+            if border or sides & {"left", "right"} or (kids and not inner_boxes):
+                if kids:
+                    out.append(w)                                     # one box (bordered, tiles row, bar list)
+            else:
+                for k in kids:                                        # a plain stack of boxes (My read + Mentor)
+                    visit(k, parent_bg)
+        elif cls == "Label":
+            fg, lbg = str(w.cget("fg")).lower(), str(w.cget("bg")).lower()
+            if lbg != parent_bg.lower() or fg not in HEAD_FG:
+                out.append(w)                                         # Breaking line, earnings, calendar
+    for w in win.winfo_children():
+        try:
+            visit(w, bg)
+        except Exception:
+            pass
+    return out
+
+
+def _heading_for(win, box):
+    """The heading line just above a box (e.g. 'Sectors vs yesterday's close'), read first."""
+    try:
+        sl = win.pack_slaves()
+        i = sl.index(box) if box in sl else -1
+        if i > 0 and sl[i - 1].winfo_class() == "Label" and str(sl[i - 1].cget("fg")).lower() in HEAD_FG:
+            t = str(sl[i - 1].cget("text")).strip()
+            if t and not re.search(r"[+-]\d", t):
+                return t + "\n"
+    except Exception:
+        pass
+    return ""
 
 
 def add_speakers(tk, win, bg):
-    """Put the tiny speaker next to every box of a window (frames with content, text boxes, the Breaking line)."""
-    for w in win.winfo_children():
+    """Small speaker in ONE straight column at the left edge of the window, level with the top of every box.
+    Click = human voice reads that box; click again = stop. Bright while it reads."""
+    icons = []
+    for w in _boxes(win, bg):
         try:
-            cls = w.winfo_class()
-            if cls == "Toplevel" or getattr(w, "_spk", False):
-                continue
-            box = (cls == "Text" or (cls == "Frame" and w.winfo_children())
-                   or (cls == "Label" and str(w.cget("bg")).lower() not in (bg.lower(),)))
-            if not box:
-                continue
-            ic = tk.Canvas(win, width=9, height=8, bg=bg, highlightthickness=0, cursor="hand2")
-            ic._spk = True
-            ic.create_polygon(1, 3, 3, 3, 5, 1, 5, 7, 3, 5, 1, 5, fill=SPK_DIM, outline="", tags="s")
-            ic.create_arc(3, 1, 9, 7, start=-55, extent=110, style="arc", outline=SPK_DIM, tags="s")
-            ic.bind("<Enter>", lambda e, c=ic: c.itemconfigure("s", fill=SPK_HOT) or c.itemconfigure("s", outline=SPK_HOT))
-            ic.bind("<Leave>", lambda e, c=ic: c.itemconfigure("s", fill=SPK_DIM) or c.itemconfigure("s", outline=SPK_DIM))
-            ic.bind("<Button-1>", lambda e, b=w: say_text(_widget_text(b)))
+            ic = tk.Canvas(win, width=12, height=11, bg=bg, highlightthickness=0, cursor="hand2")
+            ic._spk, ic._box = True, w
+            ic.create_polygon(1, 4, 4, 4, 7, 1, 7, 10, 4, 7, 1, 7, fill=SPK_DIM, outline="", tags="s")
+            ic.create_arc(4, 2, 11, 9, start=-55, extent=110, style="arc", outline=SPK_DIM, width=1, tags="a")
+            def paint(c, col):
+                c.itemconfigure("s", fill=col)
+                c.itemconfigure("a", outline=col)
+            ic._paint = paint
+            ic.bind("<Enter>", lambda e, c=ic: paint(c, SPK_HOT))
+            ic.bind("<Leave>", lambda e, c=ic: paint(c, SPK_HOT if _SPEECH.get("box") is c._box else SPK_DIM))
+            def click(e, c=ic, b=w):
+                try:
+                    _SPEECH["box"] = b
+                    say_text(_heading_for(win, b) + _widget_text(b), key=id(b))
+                except Exception as x:
+                    _vlog(f"click failed: {x!r}")
+            ic.bind("<Button-1>", click)
             def follow(e=None, c=ic, b=w):
-                if b.winfo_manager():
-                    c.place(in_=b, x=-11, y=2)
-                else:
-                    c.place_forget()
+                try:
+                    if b.winfo_ismapped():
+                        x = 2 - (b.winfo_rootx() - win.winfo_rootx())      # same x for every icon
+                        c.place(in_=b, x=x, y=1)
+                        c.update_idletasks()
+                        off = 2 - (c.winfo_rootx() - win.winfo_rootx())    # borders shift some boxes 1-2 px
+                        if off:
+                            c.place(in_=b, x=x + off, y=1)
+                        c.lift()
+                    else:
+                        c.place_forget()
+                except Exception:
+                    pass
             w.bind("<Map>", follow, add="+")
+            w.bind("<Configure>", follow, add="+")
             w.bind("<Unmap>", lambda e, c=ic: c.place_forget(), add="+")
-            follow()
+            win.after(300, follow)
+            icons.append(ic)
         except Exception:
             pass
+    def glow():                                                       # bright icon = preparing / reading
+        try:
+            p = _SPEECH.get("p")
+            live = _SPEECH.get("making") or _SPEECH.get("reading") or (p is not None and p.poll() is None)
+            if not live:
+                _SPEECH["box"] = None
+            for c in icons:
+                c._paint(c, SPK_HOT if live and _SPEECH.get("box") is c._box else SPK_DIM)
+            win.after(250, glow)
+        except Exception:
+            pass
+    win.after(250, glow)
+    def ahead():
+        try:
+            if not _SPEECH.get("reading"):
+                prefetch([_heading_for(win, c._box) + _widget_text(c._box) for c in icons if c._box.winfo_ismapped()])
+            win.after(20000, ahead)
+        except Exception:
+            pass
+    win.after(3000, ahead)
+    return icons
