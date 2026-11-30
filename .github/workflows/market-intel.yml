@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - name: Note start time
         run: echo "START=$(date +%s)" >> $GITHUB_ENV
@@ -48,6 +48,15 @@ jobs:
           path: site
 
       - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true       # GitHub Pages sometimes glitches - retry below instead of failing
+
+      - name: Wait before retry
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 20
+
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       - name: Start the next update in 5 minutes
