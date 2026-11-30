@@ -763,6 +763,7 @@ REACT_SYMS = {"us": {"NQ": "NQ=F", "ES": "ES=F", "YM": "YM=F"},
               "metals": {"Gold": "GC=F", "Silver": "SI=F"},
               "oil": {"CL": "CL=F"}}
 K_FAST, K_DAY, LINK_MIN, BREAK_HOURS = 2.5, 2.5, 60, 3
+K_BRK, BRK_PANELS = 2.0, ("us", "metals")   # Breaking needs a 2x move within 60 min (3-year test: ~1-2 days a month)
 
 _TOP10 = (r"nvidia|microsoft|apple|alphabet|google|amazon|meta platforms|meta's|meta|broadcom|tesla|berkshire|jpmorgan"
           r"|jensen huang|huang|nadella|tim cook|pichai|jassy|zuckerberg|hock tan|elon musk|musk|buffett|jamie dimon|dimon")
@@ -877,10 +878,37 @@ def breaking_seen(c, st, it):
         same_evt = b.get("key", "").split(":")[::2] == key.split(":")[::2]     # probe never blocks a later return
         if same_evt and now - b["ts"] < BREAK_HOURS * 3600 and (len(w & set(b["w"])) >= 3 or c.is_duplicate(title, [b["w"]])):
             return False
-    items.append({"ts": pub_ts, "time": _ny(c, pub), "title": title, "kind": kind, "w": sorted(w), "key": key})
+    items.append({"ts": pub_ts, "time": _ny(c, pub), "title": title, "kind": kind, "w": sorted(w), "key": key,
+                  "ok": {}})                               # shown only after the market reacts (confirm_breaking)
     del items[:-40]
-    _beep("breaking")
     return True
+
+
+def confirm_breaking(c, st, panel):
+    """Valentin 30 Nov 2026: Breaking shows ONLY when the panel's own market reacts - within 60 min of the news
+    one of its futures moves >= K_BRK x its normal biggest 30-min move (60-day median). Beep once, on confirm."""
+    if panel not in BRK_PANELS:
+        return
+    now = time.time()
+    for b in _brk_store():
+        ok = b.setdefault("ok", {})
+        if panel in ok or now - b["ts"] > LINK_MIN * 60 + 600:
+            continue
+        for name, sym in REACT_SYMS[panel].items():
+            base = (st.get("react_base") or {}).get(sym)
+            ser = getattr(c, "SERIES", {}).get(sym) or []
+            x0 = next((x for t, x in reversed(ser) if t <= b["ts"]), None)
+            after = [x for t, x in ser if b["ts"] < t <= b["ts"] + LINK_MIN * 60]
+            if not base or not x0 or not after:
+                continue
+            mv = (max(after, key=lambda x: abs(x / x0 - 1)) / x0 - 1) * 100
+            if abs(mv) >= K_BRK * base["fast"]:
+                ok[panel] = now
+                if not any(v for k, v in ok.items() if k != panel):
+                    beep = True                            # first market to react to this story
+                break
+    if locals().get("beep"):
+        _beep("breaking")                                  # one beep per check, however many lines confirm
 
 
 def breaking_init(st):
@@ -888,10 +916,10 @@ def breaking_init(st):
     _brk_store(st)
 
 
-def breaking_lines(c=None, st=None):
-    """Up to 2 active Breaking items, newest first."""
+def breaking_lines(c=None, st=None, panel="us"):
+    """Up to 2 Breaking items the panel's market reacted to, newest first; shown 3 h after the reaction."""
     now = time.time()
-    return sorted([b for b in _brk_store(st) if now - b["ts"] < BREAK_HOURS * 3600],
+    return sorted([b for b in _brk_store(st) if now - (b.get("ok") or {}).get(panel, 0) < BREAK_HOURS * 3600],
                   key=lambda b: -b["ts"])[:2]
 
 
@@ -987,6 +1015,9 @@ def check_reacted(c, st, panel, qs, top_items):
             pin = st["reacted"] = None
     hit = None
     for name, sym in syms.items():
+        _baseline(c, st, sym)
+    confirm_breaking(c, st, panel)
+    for name, sym in syms.items():
         b = _baseline(c, st, sym)
         if not b:
             continue
@@ -1006,9 +1037,9 @@ def check_reacted(c, st, panel, qs, top_items):
     s0 = now_ny.replace(hour=18, minute=0, second=0, microsecond=0)
     s0 = (s0 - timedelta(days=1) if now_ny < s0 else s0).timestamp()      # this session started 18:00 NY
     if kind == "fast":                                      # breaking news just before / during the move wins
-        cands = [x for x in _brk_store() if t0 - LINK_MIN * 60 <= x["ts"] <= t1]
-    else:                                                   # big day move: today's breaking story wins
-        cands = [x for x in _brk_store() if x["ts"] >= s0]
+        cands = [x for x in _brk_store() if t0 - LINK_MIN * 60 <= x["ts"] <= t1 and panel in (x.get("ok") or {})]
+    else:                                                   # big day move: today's confirmed breaking story wins
+        cands = [x for x in _brk_store() if x["ts"] >= s0 and panel in (x.get("ok") or {})]
     fresh = lambda t: not any(_same_subject(c, t, d) for d in done)
     cands = [x for x in cands if fresh(x["title"])]
     if cands:
@@ -1046,7 +1077,7 @@ def today_break(market):
     """Short Breaking text for the TODAY box (US + Metals only)."""
     if market not in ("us", "metals"):
         return ""
-    b = breaking_lines()
+    b = breaking_lines(panel=market)
     if not b:
         return ""
     t = b[0]["title"]
@@ -1072,7 +1103,7 @@ def make_top_lines(tk, parent, F, before, bg):
     shown = {"brk": None, "box": None}
 
     def update(c, panel, st, qs, breaking=True):
-        lines = breaking_lines() if breaking else []
+        lines = breaking_lines(panel=panel) if breaking else []
         txt = "\n".join(f"BREAKING {b['time']} NY  {b['title']}" for b in lines)
         if txt != shown["brk"]:
             shown["brk"] = txt
@@ -1111,7 +1142,7 @@ def make_top_lines(tk, parent, F, before, bg):
 def drop_shown(c, items, st, panel, also=()):
     """No repeated news (Valentin 23 Nov 2026): a story shown in Breaking / Market reacted (or in `also`, e.g. the
     drivers box) is not shown again lower down. My read + mentor may still name it - they explain it."""
-    above = [b["title"] for b in breaking_lines()] if panel in ("us", "metals") else []
+    above = [b["title"] for b in breaking_lines(panel=panel)] if panel in BRK_PANELS else []
     pin = (st or {}).get("reacted")
     if pin and pin.get("sess") == _sess(c):
         above.append(pin["title"])

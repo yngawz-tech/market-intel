@@ -100,7 +100,7 @@ def _no_repeat(c, items, st, panel, also=()):
 def _top_lines(c, st, panel, qs, breaking):
     """Breaking line (US + Metals) and Market reacted pin - same as the PC windows."""
     import econ_calendar
-    return {"breaking": _safe(lambda: [{"time": b["time"], "title": b["title"]} for b in econ_calendar.breaking_lines()]
+    return {"breaking": _safe(lambda: [{"time": b["time"], "title": b["title"]} for b in econ_calendar.breaking_lines(panel=panel)]
                               if breaking else [], []),
             "reacted": _safe(lambda: econ_calendar.reacted_lines(c, st, panel, qs), None)}
 
