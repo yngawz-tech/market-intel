@@ -921,8 +921,39 @@ class Engine:
                 print("[fast news]", e.__class__.__name__)
             time.sleep(1)
 
+    def _earnings_bg(self):
+        """The earnings scan can take minutes when Nasdaq is slow: never let it hold up the news."""
+        if getattr(self, "_earn_busy", False):
+            return
+        self._earn_busy = True
+        def go():
+            try:
+                self.earnings.refresh()
+            except Exception:
+                pass
+            finally:
+                self._earn_busy = False
+        threading.Thread(target=go, daemon=True).start()
+
+    def _fast_start(self):
+        """First open: take today's news the cloud collected while the PC was off (all panels see it at once)."""
+        try:
+            import econ_calendar
+            with self._news_lock:
+                econ_calendar.merge_cloud_day(self.core, self.st, "state.json")
+                for a in self.st.pop("_cloud_web", []):
+                    self.web_alerts.append(a)
+                    if self.q is not None:
+                        self.q.put(a)
+                del self.web_alerts[:-150]
+            if not self.earnings.items:
+                self.earnings._from_cloud()                # earnings list at once; the Nasdaq scan runs behind
+        except Exception as e:
+            print("[fast start]", e.__class__.__name__)
+
     def run_forever(self):
         secs = int(self.cfg["settings"].get("check_seconds", "15"))
+        self._fast_start()
         threading.Thread(target=self.fast_news_forever, daemon=True).start()
         while True:
             try:
@@ -932,7 +963,7 @@ class Engine:
                 except Exception:
                     pass
                 self.prices.refresh()
-                self.earnings.refresh()
+                self._earnings_bg()
                 if in_session(self.cfg):
                     today = ny_now().strftime("%Y-%m-%d")
                     if self.st.get("hello") != today:

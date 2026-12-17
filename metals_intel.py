@@ -541,6 +541,13 @@ class MetalsEngine:
 
     def run_forever(self):
         secs = int(self.cfg["settings"].get("check_seconds", "15"))
+        try:                                               # first open: today's news from the cloud copy
+            import econ_calendar
+            econ_calendar.merge_cloud_day(self.c, self.st, STATE_FILE.name, self.history)
+            self.st.pop("_cloud_web", None)
+            self.seq = len(self.history)
+        except Exception:
+            pass
         while True:
             try:
                 self.refresh_prices()

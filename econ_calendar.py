@@ -1509,3 +1509,66 @@ def add_speakers(tk, win, bg):
             pass
     win.after(3000, ahead)
     return icons
+
+
+# ================= fast start: the day's news is there at first open (Valentin 17 Dec 2026) =================
+# The cloud (GitHub, every ~5 min) keeps collecting news while the PC is off. When the PC app opens, it takes
+# today's top stories, alerts, Breaking and Market reacted from that copy at once - before its own first check -
+# so every panel shows the day's relevant news from the first second, and nothing already shown is alerted twice.
+CLOUD_STATE = "https://raw.githubusercontent.com/yngawz-tech/market-intel/state/"
+
+
+def _today_tail(alerts):
+    """Alerts have a time but no date: keep the newest run whose times only go back (= today)."""
+    out, last = [], "99:99"
+    for a in reversed(alerts or []):
+        t = str(a.get("time", ""))
+        if not t or t > last:
+            break
+        out.append(a)
+        last = t
+    return list(reversed(out))
+
+
+def merge_cloud_day(c, st, file, history=None):
+    """Merge today's items from the cloud copy into this panel's saved state. Returns how many were added."""
+    try:
+        cloud = json.loads(c.http_get(CLOUD_STATE + file, timeout=8))
+    except Exception:
+        return 0
+    today = c.ny_now().strftime("%Y-%m-%d")
+    added = 0
+    mine = {t["title"] for t in st.get("top", [])}
+    for t in cloud.get("top", []):
+        if t.get("day") == today and t.get("title") not in mine:
+            st.setdefault("top", []).append(t)
+            mine.add(t["title"])
+            added += 1
+    st["top"] = sorted([t for t in st.get("top", []) if t.get("day") == today], key=lambda t: t.get("time", ""))[-40:]
+    seen = set(st.get("seen", []))                         # what the cloud already showed is not alerted again
+    st["seen"] = st.get("seen", []) + [k for k in cloud.get("seen", [])[-3000:] if k not in seen]
+    st["recent"] = (st.get("recent", []) + cloud.get("recent", []))[-200:]
+    if history is not None:                                # oil / metals: today's news list
+        have = {h["title"] for h in history}
+        for h in cloud.get("hist", []):
+            if h.get("day") == today and h.get("title") not in have:
+                st.setdefault("hist", []).append(h)
+                history.append(dict(h))
+                have.add(h["title"])
+                added += 1
+        history.sort(key=lambda h: h.get("ts", 0))
+        for i, h in enumerate(history, 1):
+            h["id"] = i
+    if cloud.get("breaking"):                              # Breaking lines (US state holds them)
+        keys = {(b.get("title"), b.get("ts")) for b in st.get("breaking", [])}
+        for b in cloud["breaking"]:
+            if (b.get("title"), b.get("ts")) not in keys and time.time() - b.get("ts", 0) < 86400:
+                st.setdefault("breaking", []).append(b)
+    pin = cloud.get("reacted")
+    if pin and pin.get("sess") == _sess(c) and not (st.get("reacted") or {}).get("sess") == _sess(c):
+        st["reacted"] = pin
+    if cloud.get("react_base"):
+        st.setdefault("react_base", {}).update({k: v for k, v in cloud["react_base"].items()
+                                                if k not in st.get("react_base", {})})
+    st["_cloud_web"] = _today_tail(cloud.get("web", []))[-60:]
+    return added
